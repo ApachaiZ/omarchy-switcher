@@ -8,12 +8,14 @@ import "Model.js" as Model
 Item {
   id: root
 
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
   // all | dropdown | settings
   property string mode: "all"
   property bool open: false
   property var entries: []
   // One card per application; selected indexes groups, not windows.
-  readonly property var groups: Model.groupEntries(entries)
+  readonly property var groups: Model.groupEntries(entries, strings.t("overlay.applicationFallback"))
   readonly property var selectedGroup: groups[selected] || null
   property int selected: -1
   property bool expanded: false
@@ -41,7 +43,9 @@ Item {
         Math.max(0.5, themeAccent.hslSaturation),
         Math.min(0.72, themeAccent.hslLightness + 0.06), 1.0)
     : themeAccent
-  readonly property string modeLabel: mode === "dropdown" ? "DROPDOWN WINDOWS" : "WINDOWS"
+  readonly property string modeLabel: mode === "dropdown"
+    ? strings.t("overlay.modeDropdown")
+    : strings.t("overlay.modeAll")
   readonly property var allPresets: Model.allShortcutPresets()
   readonly property var allPreset: Model.allPresetForKey(settings.allShortcut)
   readonly property var presets: Model.shortcutPresets()
@@ -55,14 +59,17 @@ Item {
     if (mode === "dropdown") parts.push(dropdownPreset.label)
     else {
       parts.push(allPreset.label)
-      if (dropdownEnabled) parts.push(dropdownPreset.label + " for Dropdown")
+      if (dropdownEnabled)
+        parts.push(strings.t("overlay.hint.dropdown").arg(dropdownPreset.label))
     }
     parts.push("Tab/Shift+Tab")
     if (selectedGroup && selectedGroup.entries.length > 1)
-      parts.push(expanded ? "↑/↓ windows" : "↓ windows")
+      parts.push(expanded
+        ? strings.t("overlay.hint.windowsExpanded")
+        : strings.t("overlay.hint.windowsCollapsed"))
     parts.push("Enter")
     parts.push("Esc")
-    parts.push(settingsHint + " settings")
+    parts.push(strings.t("overlay.hint.settings").arg(settingsHint))
     return parts.join(" · ")
   }
 
@@ -110,7 +117,8 @@ Item {
       items.push({ kind: "allPreset", preset: allPresets[a], label: allPresets[a].label, itemIndex: items.length })
     for (var p = 0; p < presets.length; p++)
       items.push({ kind: "preset", preset: presets[p], label: presets[p].label, itemIndex: items.length })
-    items.push({ kind: "active", label: "Active screen only", selected: settings.followActive, itemIndex: items.length })
+    items.push({ kind: "active", label: strings.t("settings.activeScreenOnly"),
+      selected: settings.followActive, itemIndex: items.length })
     for (var i = 0; i < screenNames.length; i++)
       items.push({ kind: "screen", name: screenNames[i], label: screenNames[i],
         selected: settings.screens.indexOf(screenNames[i]) !== -1, itemIndex: items.length })
@@ -264,7 +272,9 @@ Item {
 
   function onClients(raw) {
     if (!root.pendingMode) return
-    var list = Model.parseClients(raw, root.dropdownWindows, root.pendingMode)
+    // "" keeps an untitled window's title empty; OverlayWindow applies the
+    // localized placeholder at render time instead of baking it into the model.
+    var list = Model.parseClients(raw, root.dropdownWindows, root.pendingMode, "")
     var grouped = Model.groupEntries(list)
     root.entries = list
     root.mode = root.pendingMode
@@ -510,7 +520,15 @@ Item {
 
   function appLabel(entry) {
     if (!entry) return ""
-    return entry.appId || entry.cls || "Application"
+    return entry.appId || entry.cls || strings.t("overlay.applicationFallback")
+  }
+
+  // Window titles are user data and are never translated. Only the placeholder
+  // for a title the client did not report is plugin text, so resolve it in this
+  // binding-called helper to follow a language switch.
+  function windowTitle(entry) {
+    if (!entry) return ""
+    return entry.title || strings.t("overlay.windowFallback")
   }
 
   function monitorName(id) {

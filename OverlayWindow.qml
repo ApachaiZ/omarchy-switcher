@@ -2,9 +2,12 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 
 PanelWindow {
   id: window
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   required property var service
   required property string screenName
@@ -173,7 +176,7 @@ PanelWindow {
                 height: 36
                 text: cardItem.group.entries.length > 1
                   ? service.appLabel(cardItem.entry)
-                  : cardItem.entry.title
+                  : service.windowTitle(cardItem.entry)
                 color: cardItem.isSelected ? service.accent : Util.alpha(service.popupText, 0.78)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -281,7 +284,7 @@ PanelWindow {
                 // The selected card scales to 1.08, so its bottom edge reaches
                 // ~174 px. Keep the chevron clear of it.
                 y: 178
-                text: "▾ " + cardItem.group.entries.length
+                text: "▾ " + Commons.I18n.formatNumber(cardItem.group.entries.length)
                 color: cardItem.isSelected
                   ? service.accent
                   : Util.alpha(service.popupText, 0.55)
@@ -348,7 +351,7 @@ PanelWindow {
               anchors.right: subLocation.left
               anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
-              text: modelData.title
+              text: service.windowTitle(modelData)
               color: index === service.subIndex
                 ? service.accent
                 : Util.alpha(service.popupText, 0.8)
@@ -391,8 +394,8 @@ PanelWindow {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         text: service.mode === "dropdown"
-          ? "No Dropdown window open"
-          : "No window open"
+          ? strings.t("overlay.emptyDropdown")
+          : strings.t("overlay.emptyAll")
         color: Util.alpha(service.popupText, 0.55)
         font.family: Style.font.family
         font.pixelSize: Style.font.body

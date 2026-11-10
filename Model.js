@@ -98,8 +98,13 @@ function dropdownEnabledFromShellConfig(raw) {
 // Build the flat card list. One card per window, most recently focused first.
 // mode "dropdown" keeps only windows whose address is present in the Dropdown
 // state map; mode "all" keeps every mapped window.
-function parseClients(raw, dropdownWindows, mode) {
+// windowFallback localizes the placeholder title for a window that reports
+// neither a title nor a class. Callers that render titles pass "" and resolve
+// the fallback in QML, so a language switch stays live; the English default
+// keeps the pure helper's historical behaviour for code without a translator.
+function parseClients(raw, dropdownWindows, mode, windowFallback) {
   var list = []
+  var fallbackTitle = windowFallback === undefined ? "Window" : String(windowFallback || "")
   // The Dropdown state file is optional: an absent map means "no managed
   // window", not a reason to drop every client.
   var managed = dropdownWindows && typeof dropdownWindows === "object" ? dropdownWindows : {}
@@ -113,7 +118,7 @@ function parseClients(raw, dropdownWindows, mode) {
       if (!address) continue
       var cls = String(client.class || "")
       if (cls === "apach.switcher") continue
-      var title = String(client.title || "") || cls || "Window"
+      var title = String(client.title || "") || cls || fallbackTitle
       var dropdown = managed[address.toLowerCase()] || null
       // The two modes are disjoint: all windows means windows that Dropdown
       // does not manage, and dropdown means only Dropdown windows.
@@ -155,9 +160,13 @@ function parseClients(raw, dropdownWindows, mode) {
 // of the window list (the first window of a group is its most recent one), and
 // windows inside a group stay in the same order. An entry without appId or
 // class falls back to its address so it still gets its own card.
-function groupEntries(entries) {
+// applicationFallback is the caller-localized label for an entry that has no
+// app id, class or title; see parseClients for why "" is the QML caller's
+// choice.
+function groupEntries(entries, applicationFallback) {
   var list = Array.isArray(entries) ? entries : []
   var groups = []
+  var fallbackLabel = applicationFallback === undefined ? "Application" : String(applicationFallback || "")
   // Window classes and app ids are controlled by the window itself, so they can
   // be any string, including Object prototype names. A null-prototype map keeps
   // "constructor", "toString" or "__proto__" from finding an inherited value:
@@ -175,7 +184,7 @@ function groupEntries(entries) {
         key: key,
         appId: String(entry.appId || ""),
         cls: String(entry.cls || ""),
-        label: String(entry.appId || entry.cls || entry.title || "Application"),
+        label: String(entry.appId || entry.cls || entry.title || fallbackLabel),
         entries: []
       }
       byKey[key] = group

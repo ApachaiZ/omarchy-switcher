@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- Native Omarchy translations: English and French catalogs for the overlay,
+  app cards, settings panel and conflict messages, following Setup > Language
+  live. Languages without a catalog fall back to English.
+
 ## 0.3.1
 
 ### Fixed

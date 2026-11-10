@@ -7,6 +7,8 @@ import qs.Commons as Commons
 PanelWindow {
   id: settingsWindow
 
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
   required property var service
   property var windowScreen
 
@@ -49,7 +51,7 @@ PanelWindow {
       anchors.rightMargin: 14
       anchors.verticalCenter: parent.verticalCenter
       visible: row.current
-      text: "CURRENT"
+      text: strings.t("settings.current")
       color: Commons.Color.accent
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
@@ -146,7 +148,7 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "SWITCHER — SETTINGS"
+        text: strings.t("settings.title")
         color: service.accent
         font.family: Style.font.family
         font.pixelSize: Style.font.subtitle
@@ -158,7 +160,7 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "ALL WINDOWS SHORTCUT"
+        text: strings.t("settings.allWindowsShortcut")
         color: Util.alpha(service.popupText, 0.45)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -185,7 +187,7 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "DROPDOWN SHORTCUT"
+        text: strings.t("settings.dropdownShortcut")
         color: Util.alpha(service.popupText, 0.45)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -198,7 +200,7 @@ PanelWindow {
         visible: !service.dropdownEnabled
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "Dropdown is disabled: Ctrl+Tab is not bound."
+        text: strings.t("settings.dropdownDisabled")
         color: Util.alpha(service.popupText, 0.55)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -230,7 +232,7 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "DISPLAY"
+        text: strings.t("settings.display")
         color: Util.alpha(service.popupText, 0.45)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -242,7 +244,7 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "ON: follow the focused screen · OFF: selected screens only"
+        text: strings.t("settings.displayHint")
         color: Util.alpha(service.popupText, 0.5)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -282,7 +284,9 @@ PanelWindow {
             anchors.rightMargin: 14
             anchors.verticalCenter: parent.verticalCenter
             text: modelData.kind === "active"
-              ? (service.settings.followActive ? "YES" : "NO")
+              ? (service.settings.followActive
+                ? strings.t("common.yes")
+                : strings.t("common.no"))
               : (modelData.selected ? "✓" : "")
             color: service.accent
             font.family: Style.font.family
@@ -305,8 +309,11 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "BINDINGS: " + (service.bindsMode === "static" ? "STATIC FILE" : "RUNTIME")
-          + (service.bindsStatus === "error" ? " — ERROR" : "")
+        text: service.bindsMode === "static"
+          ? strings.t(service.bindsStatus === "error"
+            ? "settings.bindings.staticError" : "settings.bindings.static")
+          : strings.t(service.bindsStatus === "error"
+            ? "settings.bindings.runtimeError" : "settings.bindings.runtime")
         color: Util.alpha(service.popupText, 0.45)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
@@ -334,8 +341,8 @@ PanelWindow {
           textFormat: Text.PlainText
           width: parent.width
           horizontalAlignment: Text.AlignHCenter
-          text: modelData.chord + " is also bound to \"" + modelData.description
-            + "\" — the switcher replaces it while enabled"
+          text: strings.t("settings.conflict")
+            .arg(modelData.chord).arg(modelData.description)
           color: Util.alpha(service.popupText, 0.55)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -347,7 +354,7 @@ PanelWindow {
         textFormat: Text.PlainText
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
-        text: "Esc closes · Enter applies / toggles"
+        text: strings.t("settings.footerHint")
         color: Util.alpha(service.popupText, 0.4)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
