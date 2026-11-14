@@ -4,6 +4,8 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import qs.Commons as Commons
 import "Model.js" as Model
+import "js/Bounds.js" as Bounds
+import "components"
 
 Item {
   id: root
@@ -31,6 +33,8 @@ Item {
   readonly property string home: Quickshell.env("HOME")
   readonly property string settingsPath: home + "/.config/omarchy/switcher.json"
   readonly property string dropdownStatePath: home + "/.local/state/omarchy/dropdown-state.json"
+  readonly property string shellConfigPath: home + "/.config/omarchy/shell.json"
+  readonly property string themeNamePath: home + "/.config/omarchy/current/theme.name"
 
   property bool settingsLoaded: false
   readonly property color themeAccent: Commons.Color.accent
@@ -139,9 +143,9 @@ Item {
   readonly property var bindsConflicts: hyprBinds.conflicts
 
   Component.onCompleted: {
-    settingsFile.reload()
-    dropdownFile.reload()
-    shellConfigFile.reload()
+    root.readSettings()
+    root.readDropdownState()
+    root.readShellConfig()
   }
 
   HyprBinds {
@@ -151,44 +155,150 @@ Item {
     settingsLoaded: root.settingsLoaded
   }
 
+  // FileViews are change notifications and write handles only: their content
+  // API is unbounded, so every read goes through a bounded helper (`head -c
+  // cap+1` under a deadline, executed directly without a shell). A failed read
+  // creates defaults only when the file is provably absent; otherwise the
+  // previous state is kept.
   FileView {
     id: settingsFile
     path: root.settingsPath
     watchChanges: true
+    preload: false
     printErrors: false
-    onLoaded: {
-      root.settings = Model.parseSettings(text())
+    onFileChanged: root.readSettings()
+  }
+
+  BoundedProcess {
+    id: settingsReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.settingsBytes
+    maxErrBytes: 4096
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        // A fresh read wins over a slow absence probe.
+        settingsStatProc.cancel()
+        root.settings = Model.parseSettings(result.out)
+        root.settingsLoaded = true
+        return
+      }
+      if (!settingsStatProc.start(Bounds.fileStateCommand(root.settingsPath)))
+        root.settingsLoaded = true
+    }
+  }
+
+  BoundedProcess {
+    id: settingsStatProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: 1024
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (Bounds.fileStateFromExit(result) === 1)
+        root.settings = Model.defaultSettings()
       root.settingsLoaded = true
     }
-    onLoadFailed: {
-      root.settings = Model.defaultSettings()
-      root.settingsLoaded = true
-    }
-    onFileChanged: reload()
+  }
+
+  function readSettings() {
+    settingsReadProc.start(Bounds.fileReadCommand(root.settingsPath,
+      Bounds.LIMITS.settingsBytes))
   }
 
   FileView {
     id: dropdownFile
     path: root.dropdownStatePath
     watchChanges: true
+    preload: false
     printErrors: false
-    onLoaded: root.dropdownWindows = Model.parseDropdownState(text())
-    onLoadFailed: root.dropdownWindows = ({})
-    onFileChanged: reload()
+    onFileChanged: root.readDropdownState()
+  }
+
+  BoundedProcess {
+    id: dropdownReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.dropdownStateBytes
+    maxErrBytes: 4096
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        dropdownStatProc.cancel()
+        root.dropdownWindows = Model.parseDropdownState(result.out)
+        return
+      }
+      dropdownStatProc.start(Bounds.fileStateCommand(root.dropdownStatePath))
+    }
+  }
+
+  BoundedProcess {
+    id: dropdownStatProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: 1024
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (Bounds.fileStateFromExit(result) === 1)
+        root.dropdownWindows = ({})
+    }
+  }
+
+  function readDropdownState() {
+    dropdownReadProc.start(Bounds.fileReadCommand(root.dropdownStatePath,
+      Bounds.LIMITS.dropdownStateBytes))
   }
 
   FileView {
     id: shellConfigFile
-    path: root.home + "/.config/omarchy/shell.json"
+    path: root.shellConfigPath
     watchChanges: true
+    preload: false
     printErrors: false
-    onLoaded: {
-      var enabled = Model.dropdownEnabledFromShellConfig(text())
-      root.dropdownEnabled = enabled
-      if (!enabled && root.open && root.mode === "dropdown") root.cancel()
+    onFileChanged: root.readShellConfig()
+  }
+
+  BoundedProcess {
+    id: shellConfigReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.shellConfigBytes
+    maxErrBytes: 4096
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        shellConfigStatProc.cancel()
+        root.applyDropdownEnabled(Model.dropdownEnabledFromShellConfig(result.out))
+        return
+      }
+      shellConfigStatProc.start(Bounds.fileStateCommand(root.shellConfigPath))
     }
-    onLoadFailed: root.dropdownEnabled = false
-    onFileChanged: reload()
+  }
+
+  BoundedProcess {
+    id: shellConfigStatProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: 1024
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (Bounds.fileStateFromExit(result) === 1)
+        root.applyDropdownEnabled(false)
+    }
+  }
+
+  function readShellConfig() {
+    shellConfigReadProc.start(Bounds.fileReadCommand(root.shellConfigPath,
+      Bounds.LIMITS.shellConfigBytes))
+  }
+
+  function applyDropdownEnabled(enabled) {
+    root.dropdownEnabled = enabled
+    if (!enabled && root.open && root.mode === "dropdown") root.cancel()
   }
 
   // Writable only: HyprBinds owns detection and registration. This view keeps
@@ -196,47 +306,76 @@ Item {
   FileView {
     id: bindsFile
     path: hyprBinds.staticPath
+    preload: false
     printErrors: false
   }
 
   // Theme switches can change the icon theme without restarting the shell.
+  // Only the change notification matters; the name is read bounded and is
+  // never displayed.
   FileView {
-    path: root.home + "/.config/omarchy/current/theme.name"
+    path: root.themeNamePath
     watchChanges: true
+    preload: false
     printErrors: false
-    onFileChanged: {
-      root.clearIconCache()
-      reload()
+    onFileChanged: root.readThemeName()
+  }
+
+  BoundedProcess {
+    id: themeReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.themeBytes
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (!result.canceled && result.ok) root.clearIconCache()
     }
   }
 
-  Process {
+  function readThemeName() {
+    themeReadProc.start(Bounds.fileReadCommand(root.themeNamePath,
+      Bounds.LIMITS.themeBytes))
+  }
+
+  // The client list is untrusted: a timeout, an overflow or a failed start
+  // never reaches the parser, and the pending request is cleared so the next
+  // shortcut can try again.
+  BoundedProcess {
     id: clientsProc
-    command: ["hyprctl", "clients", "-j"]
-    running: false
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.onClients(text)
-    }
-  }
-
-  Process {
-    id: modCheck
-    command: ["hyprctl", "eval", "error(tostring(" + root.modifierExpr + "))"]
-    running: false
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        if (!root.open || root.sawKeyEvent) return
-        if (!text.trim().endsWith("true")) root.commit()
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.hyprOutputBytes
+    maxErrBytes: Bounds.LIMITS.helperErrBytes
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        root.onClients(result.out)
+        return
       }
+      root.pendingMode = ""
+      root.pendingReverse = false
     }
   }
 
-  Process {
+  BoundedProcess {
+    id: modCheck
+    producerTimeoutSeconds: 1
+    timeoutMs: 2000
+    maxOutBytes: Bounds.LIMITS.helperOutBytes
+    maxErrBytes: Bounds.LIMITS.helperErrBytes
+    onFinished: function(result) {
+      if (result.canceled || !result.ok) return
+      if (!root.open || root.sawKeyEvent) return
+      if (!String(result.out).trim().endsWith("true")) root.commit()
+    }
+  }
+
+  BoundedProcess {
     id: hyprReload
-    command: ["hyprctl", "reload"]
-    running: false
+    producerTimeoutSeconds: 4
+    timeoutMs: 5000
+    maxOutBytes: 4096
+    maxErrBytes: 4096
   }
 
   readonly property string modifierExpr: mode === "dropdown"
@@ -249,7 +388,8 @@ Item {
     id: modTimer
     interval: 140
     repeat: false
-    onTriggered: if (root.open && !root.sawKeyEvent) modCheck.running = true
+    onTriggered: if (root.open && !root.sawKeyEvent) modCheck.start(
+      ["hyprctl", "eval", "error(tostring(" + root.modifierExpr + "))"])
   }
 
   Timer {
@@ -267,7 +407,7 @@ Item {
     id: reloadTimer
     interval: 120
     repeat: false
-    onTriggered: hyprReload.running = true
+    onTriggered: hyprReload.start(["hyprctl", "reload"])
   }
 
   function onClients(raw) {
@@ -304,7 +444,7 @@ Item {
     if (clientsProc.running) return
     root.pendingMode = nextMode
     root.pendingReverse = !!reverse
-    clientsProc.running = true
+    clientsProc.start(["hyprctl", "clients", "-j"])
   }
 
   function switchMode(nextMode, reverse) {
@@ -312,7 +452,7 @@ Item {
     if (root.pendingMode === nextMode && clientsProc.running) return
     root.pendingMode = nextMode
     root.pendingReverse = !!reverse
-    clientsProc.running = true
+    clientsProc.start(["hyprctl", "clients", "-j"])
   }
 
   function cycle(delta) {
@@ -373,20 +513,26 @@ Item {
     if (entry) activationTimer.restart()
   }
 
+  // Detached helpers survive QML destruction, but a finite call must still be
+  // finite: every detached invocation is wrapped in a global `timeout -k 1 N`.
+  function runDetached(argv) {
+    Quickshell.execDetached(Bounds.detachedCommand(argv, 5))
+  }
+
   function activate(entry) {
     if (!entry) return
     // A parked Dropdown window must be brought back through Dropdown so its
     // workspace, geometry and tag lifecycle stay consistent. Only the app id
     // is passed, as an argv element, and only after validation.
     if (entry.hidden && Model.validAppId(entry.appId)) {
-      Quickshell.execDetached(["omarchy-shell", "-q", "apach.dropdown", "showApp", entry.appId])
+      root.runDetached(["omarchy-shell", "-q", "apach.dropdown", "showApp", entry.appId])
       return
     }
     var address = Model.validAddress(entry.addr)
     if (!address) return
-    Quickshell.execDetached(["hyprctl", "dispatch",
+    root.runDetached(["hyprctl", "dispatch",
       "hl.dsp.focus({ window = \"address:" + address + "\" })"])
-    Quickshell.execDetached(["hyprctl", "dispatch",
+    root.runDetached(["hyprctl", "dispatch",
       "hl.dsp.window.bring_to_top({ window = \"address:" + address + "\" })"])
   }
 

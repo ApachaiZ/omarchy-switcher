@@ -14,19 +14,31 @@ function validAppId(value) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(text) ? text : ""
 }
 
+// Untrusted strings are truncated before they are retained in a model object.
+// A client controls its title, class and workspace name, and those values must
+// not grow the in-memory model without bound.
+function boundedText(value, maxChars) {
+  return String(value === undefined || value === null ? "" : value)
+    .slice(0, Math.max(0, Math.floor(Number(maxChars) || 0)))
+}
+
 // Dropdown persists appId -> { address, class, hidden, ... } in its state
 // file. Only the address and app id are needed here; both are validated so a
 // corrupt or edited file cannot inject a selector or a command argument.
 // The map is keyed by validAddress output, which is always "0x" followed by
 // hex digits, so unlike the client classes in groupEntries it cannot collide
 // with an Object.prototype member and a plain object is safe here.
-function parseDropdownState(raw) {
+function parseDropdownState(raw, maxEntries) {
   var out = ({})
+  var max = maxEntries === undefined
+    ? 512 : Math.max(1, Math.floor(Number(maxEntries) || 1))
+  var count = 0
   try {
     var parsed = JSON.parse(String(raw || ""))
     var apps = parsed && parsed.apps
     if (!apps || typeof apps !== "object") return out
     for (var key in apps) {
+      if (count >= max) break
       var entry = apps[key]
       if (!entry || typeof entry !== "object") continue
       var address = validAddress(entry.address)
@@ -34,9 +46,10 @@ function parseDropdownState(raw) {
       if (!address || !appId) continue
       out[address.toLowerCase()] = {
         appId: appId,
-        cls: String(entry.class || ""),
+        cls: boundedText(entry.class, 256),
         hidden: entry.hidden === true
       }
+      count++
     }
   } catch (e) {
   }
@@ -102,8 +115,10 @@ function dropdownEnabledFromShellConfig(raw) {
 // neither a title nor a class. Callers that render titles pass "" and resolve
 // the fallback in QML, so a language switch stays live; the English default
 // keeps the pure helper's historical behaviour for code without a translator.
-function parseClients(raw, dropdownWindows, mode, windowFallback) {
+function parseClients(raw, dropdownWindows, mode, windowFallback, maxClients) {
   var list = []
+  var max = maxClients === undefined
+    ? 512 : Math.max(1, Math.floor(Number(maxClients) || 1))
   var fallbackTitle = windowFallback === undefined ? "Window" : String(windowFallback || "")
   // The Dropdown state file is optional: an absent map means "no managed
   // window", not a reason to drop every client.
@@ -111,21 +126,21 @@ function parseClients(raw, dropdownWindows, mode, windowFallback) {
   try {
     var clients = JSON.parse(String(raw || ""))
     if (!Array.isArray(clients)) return list
-    for (var i = 0; i < clients.length; i++) {
+    for (var i = 0; i < clients.length && list.length < max; i++) {
       var client = clients[i]
       if (!client || client.mapped === false) continue
       var address = validAddress(client.address)
       if (!address) continue
-      var cls = String(client.class || "")
+      var cls = boundedText(client.class, 256)
       if (cls === "apach.switcher") continue
-      var title = String(client.title || "") || cls || fallbackTitle
+      var title = boundedText(String(client.title || "") || cls || fallbackTitle, 512)
       var dropdown = managed[address.toLowerCase()] || null
       // The two modes are disjoint: all windows means windows that Dropdown
       // does not manage, and dropdown means only Dropdown windows.
       if (mode === "all" && dropdown) continue
       if (mode === "dropdown" && !dropdown) continue
-      var workspace = client.workspace && typeof client.workspace === "object"
-        ? String(client.workspace.name || "") : ""
+      var workspace = boundedText(client.workspace && typeof client.workspace === "object"
+        ? client.workspace.name : "", 128)
       var tags = Array.isArray(client.tags) ? client.tags : []
       var hidden = tags.indexOf("dropdown-hidden") !== -1 ||
         workspace.indexOf("special:") === 0
@@ -163,9 +178,11 @@ function parseClients(raw, dropdownWindows, mode, windowFallback) {
 // applicationFallback is the caller-localized label for an entry that has no
 // app id, class or title; see parseClients for why "" is the QML caller's
 // choice.
-function groupEntries(entries, applicationFallback) {
+function groupEntries(entries, applicationFallback, maxGroups) {
   var list = Array.isArray(entries) ? entries : []
   var groups = []
+  var max = maxGroups === undefined
+    ? 256 : Math.max(1, Math.floor(Number(maxGroups) || 1))
   var fallbackLabel = applicationFallback === undefined ? "Application" : String(applicationFallback || "")
   // Window classes and app ids are controlled by the window itself, so they can
   // be any string, including Object prototype names. A null-prototype map keeps
@@ -180,6 +197,7 @@ function groupEntries(entries, applicationFallback) {
     if (!key) continue
     var group = byKey[key]
     if (!group) {
+      if (groups.length >= max) continue
       group = {
         key: key,
         appId: String(entry.appId || ""),
@@ -502,7 +520,9 @@ function chordToBind(chord) {
 // Compare the live Hyprland bind table with the chords the service should own.
 // `hyprctl binds -j` reports modmask and key, not the chord string, so chords
 // are converted first. Descriptions only; no window or application data.
-function parseBinds(raw, chords) {
+function parseBinds(raw, chords, maxBinds) {
+  var max = maxBinds === undefined
+    ? 4096 : Math.max(1, Math.floor(Number(maxBinds) || 1))
   var binds = []
   try {
     binds = JSON.parse(String(raw || "[]"))
@@ -510,6 +530,8 @@ function parseBinds(raw, chords) {
     binds = []
   }
   if (!Array.isArray(binds)) binds = []
+  // Stop at the cap instead of scanning or retaining an unbounded table.
+  if (binds.length > max) binds = binds.slice(0, max)
 
   var missing = []
   var conflicts = []
@@ -522,8 +544,8 @@ function parseBinds(raw, chords) {
       var bind = binds[j]
       if (!bind || typeof bind !== "object") continue
       if (Number(bind.modmask || 0) !== wanted.modmask) continue
-      if (String(bind.key || "").toUpperCase() !== wanted.key) continue
-      var description = String(bind.description || "")
+      if (boundedText(bind.key, 64).toUpperCase() !== wanted.key) continue
+      var description = boundedText(bind.description, 256)
       if (description.indexOf(BIND_PREFIX) === 0) ours = true
       else if (BENIGN_BINDS.indexOf(description) === -1)
         conflicts.push({ chord: chord, description: description })

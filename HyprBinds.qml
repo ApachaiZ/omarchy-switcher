@@ -3,6 +3,8 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import "Model.js" as Model
+import "js/Bounds.js" as Bounds
+import "components"
 
 // Owns the Hyprland keyboard integration. Runtime mode registers binds and the
 // layer rule with `hyprctl eval`, and re-applies them after every config
@@ -96,7 +98,7 @@ Item {
     pendingVerify = verifyAfter
     evalRunning = true
     status = "pending"
-    evalProc.running = true
+    evalProc.start(["hyprctl", "eval", root.evalCode])
   }
 
   function drain() {
@@ -117,7 +119,7 @@ Item {
       pendingBinds = true
       return
     }
-    bindsProc.running = true
+    bindsProc.start(["hyprctl", "binds", "-j"])
   }
 
   function refreshConflicts() {
@@ -167,7 +169,7 @@ Item {
         applied = {}
         status = "idle"
         // Let the static file load and take over the chords.
-        reloadProc.running = true
+        reloadProc.start(["hyprctl", "reload"])
       }
     } else {
       attempts = 0
@@ -201,24 +203,181 @@ Item {
 
   Component.onDestruction: {
     if (legacy || !registered) return
-    Quickshell.execDetached(["hyprctl", "eval", Model.hyprUnbindEval(settings, applied)])
+    Quickshell.execDetached(Bounds.detachedCommand(
+      ["hyprctl", "eval", Model.hyprUnbindEval(settings, applied)], 3))
   }
 
-  Process {
+  Component.onCompleted: {
+    root.readStaticFile()
+    root.readHyprlandFile()
+    root.readBindingsFile()
+  }
+
+  // FileViews are change notifications only: their content API is unbounded,
+  // so every read goes through a bounded helper. A failed read is never taken
+  // as "absent": a bounded state probe decides, and only a proven absence
+  // clears the detection flag. An existing but unreadable file keeps the
+  // previous state, and the probed flag is always set so registration is
+  // never blocked forever.
+  FileView {
+    path: root.staticPath
+    watchChanges: true
+    preload: false
+    printErrors: false
+    onFileChanged: root.readStaticFile()
+  }
+
+  BoundedProcess {
+    id: staticReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.luaBytes
+    maxErrBytes: 4096
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        // A fresh read wins over a slow absence probe.
+        staticStatProc.cancel()
+        root.staticFilePresent = true
+        root.staticProbed = true
+        return
+      }
+      if (!staticStatProc.start(Bounds.fileStateCommand(root.staticPath)))
+        root.staticProbed = true
+    }
+  }
+
+  BoundedProcess {
+    id: staticStatProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: 1024
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (Bounds.fileStateFromExit(result) === 1) root.staticFilePresent = false
+      root.staticProbed = true
+    }
+  }
+
+  FileView {
+    path: root.hyprlandPath
+    watchChanges: true
+    preload: false
+    printErrors: false
+    onFileChanged: root.readHyprlandFile()
+  }
+
+  BoundedProcess {
+    id: hyprlandReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.luaBytes
+    maxErrBytes: 4096
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        hyprlandStatProc.cancel()
+        root.hyprlandRequires = root.requiresSwitcher(result.out)
+        root.hyprlandProbed = true
+        return
+      }
+      if (!hyprlandStatProc.start(Bounds.fileStateCommand(root.hyprlandPath)))
+        root.hyprlandProbed = true
+    }
+  }
+
+  BoundedProcess {
+    id: hyprlandStatProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: 1024
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (Bounds.fileStateFromExit(result) === 1) root.hyprlandRequires = false
+      root.hyprlandProbed = true
+    }
+  }
+
+  FileView {
+    path: root.bindingsPath
+    watchChanges: true
+    preload: false
+    printErrors: false
+    onFileChanged: root.readBindingsFile()
+  }
+
+  BoundedProcess {
+    id: bindingsReadProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: Bounds.LIMITS.luaBytes
+    maxErrBytes: 4096
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (result.ok) {
+        bindingsStatProc.cancel()
+        root.bindingsRequires = root.requiresSwitcher(result.out)
+        root.bindingsProbed = true
+        return
+      }
+      if (!bindingsStatProc.start(Bounds.fileStateCommand(root.bindingsPath)))
+        root.bindingsProbed = true
+    }
+  }
+
+  BoundedProcess {
+    id: bindingsStatProc
+    producerTimeoutSeconds: 2
+    timeoutMs: 3000
+    maxOutBytes: 1024
+    maxErrBytes: 1024
+    onFinished: function(result) {
+      if (result.canceled) return
+      if (Bounds.fileStateFromExit(result) === 1) root.bindingsRequires = false
+      root.bindingsProbed = true
+    }
+  }
+
+  function readStaticFile() {
+    if (!staticReadProc.start(Bounds.fileReadCommand(root.staticPath,
+        Bounds.LIMITS.luaBytes)))
+      root.staticProbed = true
+  }
+
+  function readHyprlandFile() {
+    if (!hyprlandReadProc.start(Bounds.fileReadCommand(root.hyprlandPath,
+        Bounds.LIMITS.luaBytes)))
+      root.hyprlandProbed = true
+  }
+
+  function readBindingsFile() {
+    if (!bindingsReadProc.start(Bounds.fileReadCommand(root.bindingsPath,
+        Bounds.LIMITS.luaBytes)))
+      root.bindingsProbed = true
+  }
+
+  // One eval at a time: every `hyprctl eval` is a process, and running them
+  // concurrently would race the unbind/bind sequence.
+  BoundedProcess {
     id: evalProc
-    command: ["hyprctl", "eval", root.evalCode]
-    onExited: function(exitCode) {
+    producerTimeoutSeconds: 4
+    timeoutMs: 5000
+    maxOutBytes: 8192
+    maxErrBytes: 8192
+    onFinished: function(result) {
       root.evalRunning = false
-      // StdioCollector.text is a property in Quickshell, not a method.
-      var out = String(evalOut.text).trim()
-      var err = String(evalErr.text).trim()
-      var failed = exitCode !== 0 || out.indexOf("error:") === 0
+      var out = String(result.out || "").trim()
+      var err = String(result.err || "").trim()
+      var failed = !result.ok || out.indexOf("error:") === 0
       if (failed) {
         root.status = "error"
         // Keep it short: Hyprland errors can echo the expression back.
-        root.lastError = String(err || out || ("hyprctl exited " + exitCode)).slice(0, 200)
+        root.lastError = String(err || out || root.evalFailureText(result)).slice(0, 200)
         root.registered = false
         root.appliedFingerprint = ""
+        root.pendingVerify = false
       } else {
         root.status = "ok"
         root.lastError = ""
@@ -230,25 +389,30 @@ Item {
       }
       root.drain()
     }
-    stdout: StdioCollector {
-      id: evalOut
-      waitForEnd: true
-    }
-    stderr: StdioCollector {
-      id: evalErr
-      waitForEnd: true
-    }
   }
 
-  Process {
+  // A failed start, a timeout or an overflow is an error like any non-zero
+  // exit: the pending flags are cleared and the queue drains, so no future
+  // request can be locked out.
+  function evalFailureText(result) {
+    if (result.startFailed) return "hyprctl could not be started"
+    if (result.timedOut) return "hyprctl eval timed out"
+    if (result.overflow) return "hyprctl output exceeded the bound"
+    return "hyprctl exited " + Number(result.code)
+  }
+
+  BoundedProcess {
     id: bindsProc
-    command: ["hyprctl", "binds", "-j"]
-    onExited: function(exitCode) {
-      if (exitCode === 0) {
-        var result = Model.parseBinds(String(bindsOut.text),
+    producerTimeoutSeconds: 4
+    timeoutMs: 5000
+    maxOutBytes: Bounds.LIMITS.hyprOutputBytes
+    maxErrBytes: Bounds.LIMITS.helperErrBytes
+    onFinished: function(result) {
+      if (!result.canceled && result.ok) {
+        var parsed = Model.parseBinds(String(result.out || ""),
           Model.activeChords(root.settings, root.dropdownEnabled))
-        root.conflicts = result.conflicts
-        if (result.missing.length > 0 && root.attempts < 1) {
+        root.conflicts = parsed.conflicts
+        if (parsed.missing.length > 0 && root.attempts < 1) {
           root.attempts++
           root.apply({ reset: true, verify: true, retry: true })
         }
@@ -258,60 +422,14 @@ Item {
         root.verify()
       }
     }
-    stdout: StdioCollector {
-      id: bindsOut
-      waitForEnd: true
-    }
   }
 
-  Process {
+  BoundedProcess {
     id: reloadProc
-    command: ["hyprctl", "reload"]
-  }
-
-  FileView {
-    path: root.staticPath
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      root.staticFilePresent = true
-      root.staticProbed = true
-    }
-    onLoadFailed: {
-      root.staticFilePresent = false
-      root.staticProbed = true
-    }
-    onFileChanged: reload()
-  }
-
-  FileView {
-    path: root.hyprlandPath
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      root.hyprlandRequires = root.requiresSwitcher(text())
-      root.hyprlandProbed = true
-    }
-    onLoadFailed: {
-      root.hyprlandRequires = false
-      root.hyprlandProbed = true
-    }
-    onFileChanged: reload()
-  }
-
-  FileView {
-    path: root.bindingsPath
-    watchChanges: true
-    printErrors: false
-    onLoaded: {
-      root.bindingsRequires = root.requiresSwitcher(text())
-      root.bindingsProbed = true
-    }
-    onLoadFailed: {
-      root.bindingsRequires = false
-      root.bindingsProbed = true
-    }
-    onFileChanged: reload()
+    producerTimeoutSeconds: 4
+    timeoutMs: 5000
+    maxOutBytes: 4096
+    maxErrBytes: 4096
   }
 
   function requiresSwitcher(raw) {

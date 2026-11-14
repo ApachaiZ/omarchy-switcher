@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.1
+
+### Fixed
+
+- Every helper process is now bounded. `hyprctl clients`, the modifier check,
+  `hyprctl reload`, bind evaluation/verification and the watched-file reads run
+  under a producer deadline with capped stdout and stderr. A timeout, an
+  overflow or a failed start is never parsed, and it clears the pending state
+  instead of leaving the overlay or bind registration blocked forever.
+- A helper run that produces no output now reports an empty result. Quickshell
+  keeps the previous `StdioCollector` buffer between runs, so a silent run used
+  to return the previous payload with `ok: true`; every run is now settled by
+  its own generation, including the deadline and forced-settle paths.
+- Watched files (`switcher.json`, Dropdown state, `shell.json`, `theme.name`,
+  `switcher.lua`, `hyprland.lua`, `bindings.lua`) are read through a bounded
+  `head -c` helper. A failed read creates defaults only when the file is
+  provably absent; otherwise the previous in-memory state is kept and the
+  detection flags are still marked probed. Hyprland Lua detection probes the
+  file state and only clears a flag when absence is proven: an existing but
+  unreadable `hyprland.lua`/`bindings.lua` keeps its previous detection state.
+- Client, Dropdown-state, group and bind parsing are capped at 512 clients,
+  512 state entries, 256 groups and 4096 binds. Untrusted window titles,
+  classes, workspace names and bind descriptions are truncated.
+- Detached Hyprland calls (window activation and bind removal on unload) are
+  wrapped in a global `timeout -k 1`.
+
 ## 0.4.0
 
 ### Added

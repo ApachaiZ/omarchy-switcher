@@ -41,6 +41,20 @@ function blockEnd(source, openBrace) {
   return -1
 }
 
+function findBlocks(source, opener) {
+  const blocks = []
+  let from = 0
+  for (;;) {
+    const start = source.indexOf(opener, from)
+    if (start < 0) return blocks
+    const open = source.indexOf("{", start)
+    const close = blockEnd(source, open)
+    if (close === -1) return blocks
+    blocks.push(source.slice(start, close + 1))
+    from = close + 1
+  }
+}
+
 function textBlocks(file) {
   const source = readFileSync(file, "utf8")
   const blocks = []
@@ -105,4 +119,92 @@ test("no remote URL is embedded in the service", () => {
   for (const file of files) {
     assert.equal(/https?:\/\//.test(readFileSync(file, "utf8")), false, file)
   }
+})
+
+test("QML processes only run through the bounded wrapper", () => {
+  for (const file of files.filter((name) => name.endsWith(".qml"))) {
+    const source = readFileSync(file, "utf8")
+    assert.equal(/(^|\n)\s*Process\s*\{/.test(source), false, file)
+    assert.equal(/StdioCollector|SplitParser/.test(source), false, file)
+    assert.equal(/\.running\s*=\s*true/.test(source), false, file)
+  }
+  const component = readFileSync("components/BoundedProcess.qml", "utf8")
+  assert.match(component, /proc\.command = Bounds\.producerCommand\(list, maxOutBytes,/)
+  assert.match(component, /Bounds\.chunkOverflow/)
+  assert.match(component, /Bounds\.utf8ByteLength/)
+  // A missing binary never emits `exited`; `runningChanged` settles the run.
+  assert.match(component, /onRunningChanged/)
+  assert.match(component, /_startFailed = true/)
+  // StdioCollector keeps its buffer between runs: a silent run must report ""
+  // and not the previous payload.
+  assert.match(component, /_outChanged = false/)
+  assert.match(component, /_errChanged = false/)
+  assert.match(component, /var outText = _outChanged \? _collectorText\(outCollector\) : ""/)
+  assert.match(component, /var errText = _errChanged \? _collectorText\(errCollector\) : ""/)
+  // A forced settle captures its run generation; a late callback for that run
+  // must not settle the run started by its finished handler.
+  assert.match(component, /if \(generation !== _generation\) return/)
+  assert.match(component, /var generation = root\._generation/)
+  assert.match(component, /root\._finalize\(-1, generation\)/)
+
+  const blocks = findBlocks(
+    readFileSync("Service.qml", "utf8") + readFileSync("HyprBinds.qml", "utf8"),
+    "BoundedProcess {")
+  assert.ok(blocks.length >= 12, "every helper is a bounded process")
+  for (const block of blocks) {
+    assert.match(block, /timeoutMs:\s*\d+/, block.slice(0, 60))
+    assert.match(block, /maxOutBytes:/, block.slice(0, 60))
+    assert.match(block, /maxErrBytes:/, block.slice(0, 60))
+  }
+})
+
+test("FileView only watches files and never loads them whole", () => {
+  for (const file of ["Service.qml", "HyprBinds.qml"]) {
+    const blocks = findBlocks(readFileSync(file, "utf8"), "FileView {")
+    assert.ok(blocks.length >= 3, file)
+    for (const block of blocks) {
+      assert.match(block, /preload:\s*false/, block.slice(0, 80))
+      assert.equal(/\bonLoaded\s*:/.test(block), false, block.slice(0, 80))
+      assert.equal(/\.(text|data)\s*\(/.test(block), false, block.slice(0, 80))
+    }
+  }
+  // File content comes from a bounded `head -c cap+1` read, and a failed read
+  // may only create defaults after a bounded state probe proves absence.
+  for (const file of ["Service.qml", "HyprBinds.qml"]) {
+    assert.match(readFileSync(file, "utf8"), /Bounds\.fileReadCommand\(/)
+  }
+  assert.match(readFileSync("Service.qml", "utf8"), /Bounds\.fileStateCommand\(/)
+  assert.match(readFileSync("Service.qml", "utf8"), /Bounds\.fileStateFromExit\(result\) === 1/)
+})
+
+test("a successful Service read cancels a slower absence probe", () => {
+  const source = readFileSync("Service.qml", "utf8")
+  assert.match(source, /settingsStatProc\.cancel\(\)/)
+  assert.match(source, /dropdownStatProc\.cancel\(\)/)
+  assert.match(source, /shellConfigStatProc\.cancel\(\)/)
+})
+
+test("every detached call has a global deadline", () => {
+  const service = readFileSync("Service.qml", "utf8")
+  assert.equal((service.match(/Quickshell\.execDetached\(/g) || []).length, 1)
+  assert.match(service, /Quickshell\.execDetached\(Bounds\.detachedCommand\(argv, 5\)\)/)
+  assert.equal(/Quickshell\.execDetached\(\[/.test(service), false)
+
+  const binds = readFileSync("HyprBinds.qml", "utf8")
+  assert.equal((binds.match(/Quickshell\.execDetached\(/g) || []).length, 1)
+  assert.match(binds, /Quickshell\.execDetached\(Bounds\.detachedCommand\(/)
+  assert.equal(/Quickshell\.execDetached\(\[/.test(binds), false)
+})
+
+test("a failed Hyprland Lua read only clears detection on proven absence", () => {
+  const source = readFileSync("HyprBinds.qml", "utf8")
+  for (const path of ["staticPath", "hyprlandPath", "bindingsPath"])
+    assert.match(source, new RegExp("Bounds\\.fileStateCommand\\(root\\." + path + "\\)"))
+  assert.match(source, /fileStateFromExit\(result\) === 1\) root\.staticFilePresent = false/)
+  assert.match(source, /fileStateFromExit\(result\) === 1\) root\.hyprlandRequires = false/)
+  assert.match(source, /fileStateFromExit\(result\) === 1\) root\.bindingsRequires = false/)
+  // A fresh successful read cancels a slower absence probe.
+  assert.match(source, /staticStatProc\.cancel\(\)/)
+  assert.match(source, /hyprlandStatProc\.cancel\(\)/)
+  assert.match(source, /bindingsStatProc\.cancel\(\)/)
 })

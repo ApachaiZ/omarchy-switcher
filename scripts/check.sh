@@ -12,6 +12,7 @@ command -v node >/dev/null 2>&1 || {
 
 node --test tests/*.test.mjs
 node --check Model.js
+for file in js/*.js; do node --check "$file"; done
 bash -n scripts/*.sh
 
 if command -v omarchy >/dev/null 2>&1; then
@@ -23,7 +24,7 @@ if [[ -z $QMLINT && -x /usr/lib/qt6/bin/qmllint ]]; then
   QMLINT=/usr/lib/qt6/bin/qmllint
 fi
 if [[ -n $QMLINT ]]; then
-  "$QMLINT" ./*.qml
+  "$QMLINT" ./*.qml ./components/*.qml
 fi
 
 echo "checks: ok"

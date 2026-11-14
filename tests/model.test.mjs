@@ -30,6 +30,20 @@ test("Dropdown state maps addresses to validated app ids", () => {
   assert.deepEqual(Model.parseDropdownState("not json"), {})
 })
 
+test("Dropdown state entries are capped and classes truncated", () => {
+  const apps = {}
+  for (let i = 0; i < 700; i++)
+    apps["app" + i] = { address: "0x" + (0x1000 + i).toString(16), hidden: false }
+  const map = Model.parseDropdownState(JSON.stringify({ apps }))
+  assert.equal(Object.keys(map).length, 512)
+  assert.equal(Object.keys(Model.parseDropdownState(JSON.stringify({ apps }), 5)).length, 5)
+
+  const long = Model.parseDropdownState(JSON.stringify({
+    apps: { app: { address: "0xAAA1", class: "c".repeat(400) } }
+  }))
+  assert.equal(long["0xaaa1"].cls.length, 256)
+})
+
 test("client parsing filters, sorts and identifies Dropdown windows", () => {
   const dropdown = { "0xaaa1": { appId: "system.terminal", cls: "apach.dropdown.terminal", hidden: true } }
   const raw = JSON.stringify([
@@ -48,6 +62,28 @@ test("client parsing filters, sorts and identifies Dropdown windows", () => {
   const only = Model.parseClients(raw, dropdown, "dropdown")
   assert.equal(only.length, 1)
   assert.equal(only[0].appId, "system.terminal")
+})
+
+test("client parsing caps the window count and truncates untrusted fields", () => {
+  const clients = []
+  for (let i = 0; i < 600; i++)
+    clients.push({ address: "0x" + (0x1000 + i).toString(16), class: "cls" + i, title: "t" + i, mapped: true })
+  const raw = JSON.stringify(clients)
+  assert.equal(Model.parseClients(raw, {}, "all").length, 512)
+  assert.equal(Model.parseClients(raw, {}, "all", "", 7).length, 7)
+
+  const long = JSON.stringify([{
+    address: "0xAAA1",
+    class: "c".repeat(400),
+    title: "t".repeat(900),
+    mapped: true,
+    focusHistoryID: 0,
+    workspace: { name: "w".repeat(300) }
+  }])
+  const entry = Model.parseClients(long, {}, "all")[0]
+  assert.equal(entry.cls.length, 256)
+  assert.equal(entry.title.length, 512)
+  assert.equal(entry.workspace.length, 128)
 })
 
 test("windows are grouped by application in focus order", () => {
@@ -100,6 +136,14 @@ test("grouping tolerates classes named like Object properties", () => {
   assert.equal(list.length, 2)
   assert.doesNotThrow(() => Model.groupEntries(list))
   assert.equal(Model.groupEntries(list).length, 2)
+})
+
+test("grouping caps the number of application groups", () => {
+  const entries = []
+  for (let i = 0; i < 400; i++)
+    entries.push({ addr: "0x" + (0x1000 + i).toString(16), cls: "cls" + i, appId: "", title: "t" + i })
+  assert.equal(Model.groupEntries(entries).length, 256)
+  assert.equal(Model.groupEntries(entries, "", 5).length, 5)
 })
 
 test("initial selection is the previous window, reverse starts at the end", () => {
@@ -213,6 +257,24 @@ test("live bind parsing reports missing shortcuts and real conflicts", () => {
     { modmask: 9, key: "GRAVE", description: "Switcher: reverse windows" }
   ]), ["ALT + GRAVE", "ALT + SHIFT + GRAVE"])
   assert.deepEqual(grave.missing, [])
+})
+
+test("bind parsing stops at the cap and truncates descriptions", () => {
+  const binds = []
+  for (let i = 0; i < 4096; i++)
+    binds.push({ modmask: 4, key: "TAB", description: "other" })
+  binds[4095] = { modmask: 8, key: "TAB", description: "x".repeat(400) }
+  // One bind past the default cap: it must never be scanned, so the chord
+  // stays missing when the live table is capped.
+  binds.push({ modmask: 8, key: "TAB", description: "Switcher: all windows" })
+
+  const capped = Model.parseBinds(JSON.stringify(binds), ["ALT + TAB"])
+  assert.deepEqual(capped.missing, ["ALT + TAB"])
+  assert.equal(capped.conflicts.length, 1)
+  assert.equal(capped.conflicts[0].description.length, 256)
+
+  const uncapped = Model.parseBinds(JSON.stringify(binds), ["ALT + TAB"], 4097)
+  assert.deepEqual(uncapped.missing, [])
 })
 
 test("runtime unbind removes every chord the plugin may own", () => {
