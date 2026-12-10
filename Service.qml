@@ -26,7 +26,9 @@ Item {
   property var settings: Model.defaultSettings()
   property string pendingMode: "all"
   property bool pendingReverse: false
-  property bool sawKeyEvent: false
+  // Presses that arrive while the client list is loading are counted instead
+  // of dropped, so a fast double tap still opens on the third window.
+  property int pendingSteps: 0
   property var pendingEntry: null
   property bool dropdownEnabled: false
 
@@ -354,19 +356,25 @@ Item {
       }
       root.pendingMode = ""
       root.pendingReverse = false
+      root.pendingSteps = 0
     }
   }
 
+  // `hyprctl eval` swallows a Lua return value, so the old probe reported it
+  // through `error()`: that exits 7 (so `ok` was false and the check never
+  // ran) and writes to stderr (so even a zero exit read an empty string).
+  // `hyprctl repl` prints the value on stdout and exits 0.
   BoundedProcess {
     id: modCheck
     producerTimeoutSeconds: 1
     timeoutMs: 2000
-    maxOutBytes: Bounds.LIMITS.helperOutBytes
-    maxErrBytes: Bounds.LIMITS.helperErrBytes
+    maxOutBytes: 64
+    maxErrBytes: 1024
     onFinished: function(result) {
-      if (result.canceled || !result.ok) return
-      if (!root.open || root.sawKeyEvent) return
-      if (!String(result.out).trim().endsWith("true")) root.commit()
+      if (result.canceled || !root.open || root.mode === "settings") return
+      // Anything but a clean true/false is an inconclusive probe; the next
+      // tick retries instead of guessing.
+      if (String(result.out || "").trim() === "false") root.commit()
     }
   }
 
@@ -384,12 +392,23 @@ Item {
       : 'hl.is_key_down("Control_L") or hl.is_key_down("Control_R")')
     : 'hl.is_key_down("Alt_L") or hl.is_key_down("Alt_R")'
 
+  function probeModifier() {
+    if (!root.open || root.mode === "settings") return
+    if (modCheck.running) return
+    modCheck.start(["hyprctl", "repl",
+      "return tostring(" + root.modifierExpr + ")"])
+  }
+
+  // Repeats while the overlay is open: a quick tap can release Alt before the
+  // layer surface has keyboard focus, so the release event never reaches the
+  // plugin. Asking the compositor whether the modifier is still down closes
+  // the overlay in every case instead of leaving it stuck on screen.
   Timer {
     id: modTimer
-    interval: 140
-    repeat: false
-    onTriggered: if (root.open && !root.sawKeyEvent) modCheck.start(
-      ["hyprctl", "eval", "error(tostring(" + root.modifierExpr + "))"])
+    interval: 200
+    repeat: true
+    running: root.open && root.mode !== "settings"
+    onTriggered: root.probeModifier()
   }
 
   Timer {
@@ -418,13 +437,16 @@ Item {
     var grouped = Model.groupEntries(list)
     root.entries = list
     root.mode = root.pendingMode
-    root.selected = Model.initialIndex(grouped.length, root.pendingReverse)
+    var count = grouped.length
+    var base = Model.initialIndex(count, root.pendingReverse)
+    root.selected = count > 0
+      ? (((base + root.pendingSteps) % count) + count) % count : -1
     root.expanded = false
     root.subIndex = 0
     root.pendingReverse = false
-    root.sawKeyEvent = false
+    root.pendingSteps = 0
     root.open = true
-    modTimer.restart()
+    root.probeModifier()
   }
 
   function openMode(nextMode, reverse) {
@@ -441,17 +463,26 @@ Item {
       root.switchMode(nextMode, reverse)
       return
     }
-    if (clientsProc.running) return
+    if (clientsProc.running) {
+      // Do not lose a press that lands while the list is still loading.
+      if (root.pendingMode === nextMode) root.pendingSteps += reverse ? -1 : 1
+      return
+    }
     root.pendingMode = nextMode
     root.pendingReverse = !!reverse
+    root.pendingSteps = 0
     clientsProc.start(["hyprctl", "clients", "-j"])
   }
 
   function switchMode(nextMode, reverse) {
     if (nextMode === "dropdown" && !root.dropdownEnabled) return
-    if (root.pendingMode === nextMode && clientsProc.running) return
+    if (root.pendingMode === nextMode && clientsProc.running) {
+      root.pendingSteps += reverse ? -1 : 1
+      return
+    }
     root.pendingMode = nextMode
     root.pendingReverse = !!reverse
+    root.pendingSteps = 0
     clientsProc.start(["hyprctl", "clients", "-j"])
   }
 
@@ -507,6 +538,9 @@ Item {
   }
 
   function commit(target) {
+    // A probe result and the Alt release can both land around the same tick;
+    // the second one must not clear the entry the first one is about to open.
+    if (!root.open) return
     var entry = target !== undefined ? target : root.selectedWindow()
     root.pendingEntry = entry
     root.resetOverlay()
@@ -537,7 +571,6 @@ Item {
   }
 
   function handlePressed(event) {
-    root.sawKeyEvent = true
     if (event.key === Qt.Key_Escape) {
       if (root.expanded) {
         root.expanded = false
@@ -596,7 +629,6 @@ Item {
   }
 
   function handleReleased(event) {
-    root.sawKeyEvent = true
     // Only releasing the mode modifier commits. Committing on any key release
     // made Down/Tab close the switcher as soon as Qt reported no modifier
     // (for example on a surface that just received keyboard focus), which
@@ -700,7 +732,6 @@ Item {
   function openSettings() {
     root.mode = "settings"
     root.selected = 0
-    root.sawKeyEvent = false
     root.entries = []
     root.expanded = false
     root.subIndex = 0
